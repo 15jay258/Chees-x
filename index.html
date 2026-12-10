@@ -1,0 +1,343 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CHEES-X Chess Analysis</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080d0b;color:#eafff0;font-family:Arial,sans-serif;padding:18px}
+header{text-align:center;margin-bottom:22px}
+h1{color:#39ff88;letter-spacing:4px;margin-bottom:5px}
+.sub{color:#789487;font-size:13px}
+.app{max-width:850px;margin:auto}
+.layout{display:grid;grid-template-columns:1fr 280px;gap:18px}
+.panel{background:#101a15;border:1px solid #263d30;border-radius:14px;padding:15px}
+.board-wrap{position:relative;width:100%;max-width:600px;margin:auto}
+#board{display:grid;grid-template-columns:repeat(8,1fr);aspect-ratio:1}
+.square{display:flex;align-items:center;justify-content:center;position:relative;font-size:clamp(25px,8vw,58px);cursor:pointer;user-select:none}
+.light{background:#d5e5d1;color:#111}
+.dark{background:#47745a;color:#fff}
+.selected{background:#a4e85e!important}
+.legal:after{content:"";position:absolute;width:24%;height:24%;border-radius:50%;background:#142b;pointer-events:none}
+.capture:after{content:"";position:absolute;inset:5%;border:5px solid #142b;border-radius:50%;pointer-events:none}
+#arrows{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+button{background:#153b28;color:#dffff0;border:1px solid #39a96b;padding:11px 14px;border-radius:9px;font-weight:bold;cursor:pointer;margin:4px}
+button:hover{background:#205b3c}
+.controls{display:flex;flex-wrap:wrap;justify-content:center;margin-top:12px}
+h2{font-size:17px;color:#45ff91;margin-top:0}
+.best{font-size:25px;color:#55ff9b;font-weight:bold}
+.muted{color:#8da99a;font-size:13px}
+.move{padding:8px;background:#17251d;border-radius:7px;margin:6px 0;font-size:14px}
+#status{color:#b5d7c1;font-size:13px;margin:12px 0}
+#sequence{line-height:1.8;overflow-wrap:anywhere}
+#history{max-height:160px;overflow:auto;font-size:13px;color:#b5d7c1}
+@media(max-width:680px){.layout{grid-template-columns:1fr}body{padding:10px}.panel{padding:12px}}
+</style>
+</head>
+<body>
+<div class="app">
+<header>
+<h1>CHEES-X</h1>
+<div class="sub">CHESS ANALYSIS ENGINE</div>
+</header>
+
+<div class="layout">
+<div class="panel">
+<div class="board-wrap">
+<div id="board"></div>
+<svg id="arrows" viewBox="0 0 800 800" preserveAspectRatio="none"></svg>
+</div>
+<div class="controls">
+<button onclick="undoMove()">UNDO</button>
+<button onclick="resetGame()">RESET</button>
+<button onclick="flipBoard()">FLIP BOARD</button>
+</div>
+<div id="status">Loading chessboard...</div>
+</div>
+
+<div class="panel">
+<h2>BEST MOVE</h2>
+<div class="best" id="bestMove">---</div>
+<div class="muted" id="evaluation">Evaluation: --</div>
+<div class="muted" id="depth"></div>
+<hr style="border-color:#263d30;margin:18px 0">
+<h2>TOP MOVES</h2>
+<div id="candidates" class="muted">Waiting for analysis...</div>
+<hr style="border-color:#263d30;margin:18px 0">
+<h2>PREDICTED LINE</h2>
+<div id="sequence" class="muted">Waiting for analysis...</div>
+<hr style="border-color:#263d30;margin:18px 0">
+<h2>MOVE HISTORY</h2>
+<div id="history"></div>
+</div>
+</div>
+</div>
+
+<script>
+const game = new Chess();
+const board = document.getElementById("board");
+const arrows = document.getElementById("arrows");
+
+let selected = null;
+let legalMoves = [];
+let flipped = false;
+let analysisRequest = 0;
+
+const pieces = {
+w:{k:"♔",q:"♕",r:"♖",b:"♗",n:"♘",p:"♙"},
+b:{k:"♚",q:"♛",r:"♜",b:"♝",n:"♞",p:"♟"}
+};
+
+function renderBoard(){
+ board.innerHTML="";
+ const files=flipped?["h","g","f","e","d","c","b","a"]:["a","b","c","d","e","f","g","h"];
+ const ranks=flipped?[1,2,3,4,5,6,7,8]:[8,7,6,5,4,3,2,1];
+
+ ranks.forEach((rank,ri)=>{
+  files.forEach((file,fi)=>{
+   const square=file+rank;
+   const piece=game.get(square);
+   const div=document.createElement("div");
+   div.className="square "+((ri+fi)%2===0?"light":"dark");
+   div.dataset.square=square;
+
+   if(piece) div.textContent=pieces[piece.color][piece.type];
+   if(selected===square) div.classList.add("selected");
+
+   if(legalMoves.some(m=>m.to===square)){
+    div.classList.add(piece?"capture":"legal");
+   }
+
+   div.addEventListener("click",()=>clickSquare(square));
+   board.appendChild(div);
+  });
+ });
+ drawArrows();
+}
+
+function clickSquare(square){
+ if(selected){
+  const move=legalMoves.find(m=>m.to===square);
+  if(move){
+   game.move({from:selected,to:square,promotion:"q"});
+   selected=null;
+   legalMoves=[];
+   renderBoard();
+   updateHistory();
+   analyzePosition();
+   return;
+  }
+ }
+ const piece=game.get(square);
+ if(piece && piece.color===game.turn()){
+  selected=square;
+  legalMoves=game.moves({square,verbose:true});
+ }else{
+  selected=null;
+  legalMoves=[];
+ }
+ renderBoard();
+}
+
+function flipBoard(){
+ flipped=!flipped;
+ renderBoard();
+}
+
+function undoMove(){
+ if(game.undo()){
+  selected=null;
+  legalMoves=[];
+  renderBoard();
+  updateHistory();
+  analyzePosition();
+ }
+}
+
+function resetGame(){
+ game.reset();
+ selected=null;
+ legalMoves=[];
+ renderBoard();
+ updateHistory();
+ analyzePosition();
+}
+
+function updateHistory(){
+ const moves=game.history();
+ let output="";
+ for(let i=0;i<moves.length;i+=2){
+  output+=(Math.floor(i/2)+1)+". "+moves[i]+" "+(moves[i+1]||"")+"<br>";
+ }
+ document.getElementById("history").innerHTML=output||"No moves yet.";
+}
+
+function squareCenter(square){
+ const file=square.charCodeAt(0)-97;
+ const rank=Number(square[1])-1;
+ const x=flipped?7-file:file;
+ const y=flipped?rank:7-rank;
+ return {x:x*100+50,y:y*100+50};
+}
+
+function drawArrows(pvs=[]){
+ arrows.innerHTML=`
+ <defs>
+ <marker id="bestArrow" markerWidth="5" markerHeight="5" refX="4" refY="2.5" orient="auto">
+ <path d="M0,0 L5,2.5 L0,5 Z" fill="#baffd0"/>
+ </marker>
+ <marker id="otherArrow" markerWidth="5" markerHeight="5" refX="4" refY="2.5" orient="auto">
+ <path d="M0,0 L5,2.5 L0,5 Z" fill="#16894e"/>
+ </marker>
+ </defs>`;
+
+ pvs.slice(0,3).forEach((pv,i)=>{
+  if(!pv.moves || pv.moves.length<4)return;
+  const from=pv.moves.slice(0,2);
+  const to=pv.moves.slice(2,4);
+  const a=squareCenter(from);
+  const b=squareCenter(to);
+  const best=i===0;
+  const line=document.createElementNS("http://www.w3.org/2000/svg","line");
+  line.setAttribute("x1",a.x);
+  line.setAttribute("y1",a.y);
+  line.setAttribute("x2",b.x);
+  line.setAttribute("y2",b.y);
+  line.setAttribute("stroke",best?"#baffd0":"#16894e");
+  line.setAttribute("stroke-width",best?"13":"9");
+  line.setAttribute("stroke-linecap","round");
+  line.setAttribute("opacity",best?0.95:0.7);
+  line.setAttribute("marker-end",best?"url(#bestArrow)":"url(#otherArrow)");
+  arrows.appendChild(line);
+ });
+}
+
+function getMoveSequence(fen,moves){
+ const temp=new Chess(fen);
+ const list=[];
+ const tokens=moves.match(/.{4,5}/g)||[];
+
+ tokens.slice(0,12).forEach((uci)=>{
+  const from=uci.slice(0,2);
+  const to=uci.slice(2,4);
+  const promotion=uci[4]||"q";
+  const number=temp.fen().split(" ")[5];
+  const color=temp.turn();
+  const move=temp.move({from,to,promotion,sloppy:true});
+  if(move){
+   list.push((color==="w"?number+". ":"")+move.san);
+  }
+ });
+ return list.join(" ");
+}
+
+async function analyzePosition(){
+ const request=++analysisRequest;
+ const fen=game.fen();
+
+ document.getElementById("bestMove").textContent="Thinking...";
+ document.getElementById("evaluation").textContent="Checking position...";
+ document.getElementById("candidates").textContent="Loading...";
+ document.getElementById("sequence").textContent="Loading...";
+ document.getElementById("status").textContent="Analyzing position...";
+
+ if(game.game_over()){
+  document.getElementById("bestMove").textContent=
+   game.in_checkmate()?"CHECKMATE":"GAME OVER";
+  document.getElementById("evaluation").textContent=
+   game.in_checkmate()?"The king is checkmated.":"Draw or game finished.";
+  document.getElementById("candidates").textContent="No moves available.";
+  document.getElementById("sequence").textContent="Game finished.";
+  document.getElementById("status").textContent="Game over.";
+  drawArrows();
+  return;
+ }
+
+ try{
+  const url="https://lichess.org/api/cloud-eval?fen="+
+   encodeURIComponent(fen)+"&multiPv=3";
+
+  const response=await fetch(url);
+  if(request!==analysisRequest)return;
+
+  if(!response.ok){
+   throw new Error("Position not found in cloud database.");
+  }
+
+  const data=await response.json();
+  if(request!==analysisRequest)return;
+
+  const pvs=data.pvs||[];
+  if(!pvs.length)throw new Error("No moves returned.");
+
+  const best=pvs[0];
+  const temp=new Chess(fen);
+  const first=best.moves.slice(0,4);
+  const move=temp.move({
+   from:first.slice(0,2),
+   to:first.slice(2,4),
+   promotion:best.moves[4]||"q",
+   sloppy:true
+  });
+
+  document.getElementById("bestMove").textContent=
+   move?move.san:"See candidate moves";
+
+  let evalText="";
+  if(best.mate!==undefined){
+   evalText="Mate in "+Math.abs(best.mate);
+  }else{
+   const score=(best.cp||0)/100;
+   evalText="Evaluation: "+(score>0?"+":"")+score.toFixed(2);
+  }
+
+  document.getElementById("evaluation").textContent=evalText;
+  document.getElementById("depth").textContent="Depth: "+(data.depth||"N/A");
+
+  document.getElementById("candidates").innerHTML=pvs.map((pv,i)=>{
+   const t=new Chess(fen);
+   const uci=pv.moves.slice(0,4);
+   const m=t.move({
+    from:uci.slice(0,2),
+    to:uci.slice(2,4),
+    promotion:pv.moves[4]||"q",
+    sloppy:true
+   });
+   const score=pv.mate!==undefined?
+    "Mate "+pv.mate:
+    ((pv.cp||0)/100).toFixed(2);
+   return `<div class="move">${i+1}. ${m?m.san:"?"} — ${score}</div>`;
+  }).join("");
+
+  document.getElementById("sequence").textContent=
+   getMoveSequence(fen,best.moves);
+
+  document.getElementById("status").textContent=
+   "Analysis ready. Best line is a prediction, not a guaranteed game result.";
+
+  drawArrows(pvs);
+
+ }catch(error){
+  if(request!==analysisRequest)return;
+  document.getElementById("bestMove").textContent="Unavailable";
+  document.getElementById("evaluation").textContent=
+   "This position isn't available in the cloud database.";
+  document.getElementById("candidates").textContent=
+   "Try another move or position.";
+  document.getElementById("sequence").textContent=
+   "No predicted line available.";
+  document.getElementById("status").textContent=
+   "Cloud analysis unavailable for this position.";
+  drawArrows();
+ }
+}
+
+renderBoard();
+updateHistory();
+analyzePosition();
+</script>
+</body>
+</html>
